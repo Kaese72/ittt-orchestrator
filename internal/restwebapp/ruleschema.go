@@ -95,6 +95,7 @@ func RegisterRoutes(api huma.API, w WebApp) error {
 	huma.Delete(api, "/ittt-orchestrator/v0/rules/{ruleID:[0-9]+}", w.DeleteRule)
 
 	huma.Get(api, "/ittt-orchestrator/v0/rules/{ruleID:[0-9]+}/evaluate", w.EvaluateRule)
+	huma.Get(api, "/ittt-orchestrator/v0/rules/{ruleID:[0-9]+}/trigger-log", w.GetTriggerLog)
 	huma.Post(api, "/ittt-orchestrator/v0/evaluate", w.EvaluateConditionTreeDirect)
 
 	ruleSchema, err := BundleSchema(api.OpenAPI().Components.Schemas, "Rule")

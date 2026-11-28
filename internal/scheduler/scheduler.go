@@ -44,7 +44,7 @@ func (s *Scheduler) Start() {
 		return
 	}
 	for _, schedule := range schedules {
-		s.scheduleAt(schedule.RuleID, schedule.NextOccurrence)
+		s.scheduleAt(schedule.RuleID, schedule.NextOccurrence, restmodels.ScheduleTrigger{Type: restmodels.TriggerSchedule})
 	}
 }
 
@@ -73,7 +73,7 @@ func (s *Scheduler) HandleRuleEvent(event eventmodels.RuleEvent) {
 			s.cancel(event.RuleID)
 			return
 		}
-		s.scheduleAt(event.RuleID, time.Now())
+		s.scheduleAt(event.RuleID, time.Now(), restmodels.RuleUpsertTrigger{Type: restmodels.TriggerRuleUpsert})
 	case "deleted":
 		s.cancel(event.RuleID)
 	default:
@@ -84,7 +84,8 @@ func (s *Scheduler) HandleRuleEvent(event eventmodels.RuleEvent) {
 // HandleDeviceUpdate is called for every device attribute update received from
 // the event bus. It finds rules that reference the updated device. If the matching
 // condition has a cooldown, the rule is scheduled to re-evaluate after the cooldown
-// expires; otherwise it is evaluated immediately.
+// expires (and the postponement is recorded in the trigger log); otherwise it
+// is evaluated immediately.
 //
 // Only enabled rules whose related-devices include the device are loaded, so
 // an update costs a lookup of the rules involving that device rather than a
@@ -121,15 +122,21 @@ func (s *Scheduler) HandleDeviceUpdate(update eventmodels.DeviceAttributeUpdate)
 				continue
 			}
 			log.Info(fmt.Sprintf("scheduler: rule %d cooldown set, will re-evaluate at %s", rule.ID, cooldownUntil.UTC().Format(time.RFC3339)), map[string]interface{}{})
-			s.scheduleAt(rule.ID, cooldownUntil)
+			orchestrator.WriteTriggerLog(s.db, restmodels.TriggerLogEntry{
+				RuleID:  rule.ID,
+				Trigger: restmodels.NewTriggerUnion(restmodels.DeviceUpdateTrigger{Type: restmodels.TriggerDeviceUpdate, DeviceID: update.DeviceID}),
+				Outcome: restmodels.NewOutcomeUnion(restmodels.CooldownOutcome{Type: restmodels.OutcomeCooldown, CooldownUntil: cooldownUntil}),
+			})
+			s.scheduleAt(rule.ID, cooldownUntil, restmodels.CooldownExpiredTrigger{Type: restmodels.TriggerCooldownExpired, DeviceID: update.DeviceID})
 		} else {
-			s.evaluate(rule.ID, time.Now())
+			s.evaluate(rule.ID, time.Now(), restmodels.DeviceUpdateTrigger{Type: restmodels.TriggerDeviceUpdate, DeviceID: update.DeviceID})
 		}
 	}
 }
 
 // scheduleAt sets (or resets) the timer for ruleID to fire at the given time.
-func (s *Scheduler) scheduleAt(ruleID int, at time.Time) {
+// trigger is what the evaluation it fires is recorded as in the trigger log.
+func (s *Scheduler) scheduleAt(ruleID int, at time.Time, trigger restmodels.Trigger) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t, ok := s.timers[ruleID]; ok {
@@ -143,7 +150,7 @@ func (s *Scheduler) scheduleAt(ruleID int, at time.Time) {
 		fmt.Sprintf("scheduling rule %d in %s (at %s)", ruleID, delay.Round(time.Second), at.UTC().Format(time.RFC3339)),
 		map[string]interface{}{},
 	)
-	s.timers[ruleID] = time.AfterFunc(delay, func() { s.evaluate(ruleID, at) })
+	s.timers[ruleID] = time.AfterFunc(delay, func() { s.evaluate(ruleID, at, trigger) })
 }
 
 // cancel stops and removes the timer for ruleID.
@@ -158,8 +165,8 @@ func (s *Scheduler) cancel(ruleID int) {
 
 // evaluate assesses a rule at the given time, triggers actions if conditions are
 // met, persists the new next_occurrence, and reschedules the timer if needed.
-func (s *Scheduler) evaluate(ruleID int, evalTime time.Time) {
-	result, err := s.orch.EvaluateAndTrigger(ruleID, evalTime)
+func (s *Scheduler) evaluate(ruleID int, evalTime time.Time, trigger restmodels.Trigger) {
+	result, err := s.orch.EvaluateAndTrigger(ruleID, evalTime, trigger)
 	if err != nil {
 		log.Error(fmt.Sprintf("scheduler: evaluation of rule %d failed: %s", ruleID, err.Error()), map[string]interface{}{})
 		return
@@ -169,7 +176,7 @@ func (s *Scheduler) evaluate(ruleID int, evalTime time.Time) {
 		log.Error(fmt.Sprintf("scheduler: failed to persist next occurrence for rule %d: %s", ruleID, err.Error()), map[string]interface{}{})
 	}
 	if result.NextOccurrence != nil {
-		s.scheduleAt(ruleID, *result.NextOccurrence)
+		s.scheduleAt(ruleID, *result.NextOccurrence, restmodels.ScheduleTrigger{Type: restmodels.TriggerSchedule})
 	}
 }
 

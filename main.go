@@ -125,6 +125,7 @@ func runRuleState() {
 	}
 
 	sched.Start()
+	scheduler.StartTriggerLogPruner(context.Background(), db, config.Loaded.TriggerLog.RetentionDays)
 
 	log.Info("Starting ittt-orchestrator rule-state manager", map[string]interface{}{})
 	select {}

@@ -68,11 +68,18 @@ type AuthConfig struct {
 	ServiceAccountTokenPath string `mapstructure:"service-account-token-path"`
 }
 
+type TriggerLogConfig struct {
+	// RetentionDays is how long rule-state keeps trigger log entries; 0 keeps
+	// them forever.
+	RetentionDays int `mapstructure:"retention-days"`
+}
+
 type Config struct {
 	Database    DatabaseConfig    `mapstructure:"database"`
 	Event       EventConfig       `mapstructure:"event"`
 	DeviceStore DeviceStoreConfig `mapstructure:"device-store"`
 	Auth        AuthConfig        `mapstructure:"auth"`
+	TriggerLog  TriggerLogConfig  `mapstructure:"triggerlog"`
 }
 
 func (c Config) Validate() error {
@@ -119,6 +126,10 @@ func init() {
 	viper.BindEnv("auth.internal-url")
 	viper.BindEnv("auth.service-account-token-path")
 	viper.SetDefault("auth.service-account-token-path", "/var/run/secrets/tokens/authentication-internal")
+
+	// Trigger log retention (rule-state mode only)
+	viper.BindEnv("triggerlog.retention-days")
+	viper.SetDefault("triggerlog.retention-days", 30)
 
 	if err := viper.Unmarshal(&Loaded); err != nil {
 		log.Error(err.Error(), map[string]interface{}{})

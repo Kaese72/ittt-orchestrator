@@ -44,6 +44,7 @@ The two modes have strict, non-overlapping responsibilities. Do not blur this bo
 - All rule evaluation — both scheduled (timer-based) and reactive (device updates)
 - All action triggering via device-store
 - All scheduling state: `next_occurrence`, `backoff_until`, in-process timers
+- Writing (and pruning) the trigger log (`rule_trigger_log`); `api` only reads it. Every non-dry-run evaluation and every cooldown postponement gets an entry — a new trigger path must pass an `orchestrator.Trigger` saying what caused it
 - Consumes both the device-update fanout and the rule-events fanout
 - On receiving an upsert event, always evaluates the rule immediately (in addition to rescheduling based on the result), so a newly created or updated rule takes effect without delay
 
@@ -89,6 +90,7 @@ See `README.md`
 | `EVENT_CONNECTIONSTRING` | — | yes |
 | `EVENT_DEVICE_UPDATES` | `deviceUpdates` | no |
 | `DEVICE_STORE_URL` | `http://device-store-internal:8081` | no |
+| `TRIGGERLOG_RETENTION_DAYS` | `30` (`0` = keep forever; rule-state only) | no |
 
 Viper maps dots/hyphens to underscores. Nested config keys use `_` as separator.
 

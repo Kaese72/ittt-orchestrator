@@ -22,7 +22,19 @@ type fakeDB struct {
 	schedules       []persistence.RuleSchedule
 	scheduleFilters [][]query.Filter
 	getRulesCalls   int
+	triggerLog      []restmodels.TriggerLogEntry
 }
+
+func (f *fakeDB) InsertTriggerLogEntry(entry restmodels.TriggerLogEntry) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.triggerLog = append(f.triggerLog, entry)
+	return nil
+}
+func (f *fakeDB) GetTriggerLog(int, []query.Filter, query.Pagination) ([]restmodels.TriggerLogEntry, int, error) {
+	return nil, 0, nil
+}
+func (f *fakeDB) PruneTriggerLog(time.Time) (int64, error) { return 0, nil }
 
 func (f *fakeDB) GetRules(filters []query.Filter, _ []query.Sort, _ query.Pagination) ([]restmodels.Rule, int, error) {
 	f.mu.Lock()
@@ -86,6 +98,41 @@ func TestHandleDeviceUpdateLoadsOnlyRelatedRules(t *testing.T) {
 	}
 	if _, ok := db.cooldown[2]; ok {
 		t.Error("rule 2 (device 7 only an action target) was scheduled")
+	}
+}
+
+func TestHandleDeviceUpdateLogsCooldown(t *testing.T) {
+	hour := int64(3600)
+	db := &fakeDB{
+		cooldown: map[int]*time.Time{},
+		rules: []restmodels.Rule{{
+			ID: 1, Enabled: true,
+			ConditionTree: &restmodels.ConditionTree{Condition: restmodels.NewConditionUnion(
+				restmodels.DeviceAttributeBooleanEqCondition{Type: "device-id-attribute-boolean-eq", ID: 7, Attribute: "active", CooldownSeconds: &hour},
+			)},
+		}},
+	}
+	s := New(db, nil)
+	defer func() {
+		for id := range s.timers {
+			s.cancel(id)
+		}
+	}()
+
+	s.HandleDeviceUpdate(eventmodels.DeviceAttributeUpdate{DeviceID: 7})
+
+	if len(db.triggerLog) != 1 {
+		t.Fatalf("trigger log = %+v, want one cooldown entry", db.triggerLog)
+	}
+	entry := db.triggerLog[0]
+	if entry.RuleID != 1 || entry.CreatedAt.IsZero() {
+		t.Errorf("entry = %+v, want rule 1 with a created-at", entry)
+	}
+	if trigger, ok := entry.Trigger.Value().(restmodels.DeviceUpdateTrigger); !ok || trigger.DeviceID != 7 {
+		t.Errorf("trigger = %#v, want a device-update trigger from device 7", entry.Trigger.Value())
+	}
+	if outcome, ok := entry.Outcome.Value().(restmodels.CooldownOutcome); !ok || !outcome.CooldownUntil.Equal(*db.cooldown[1]) {
+		t.Errorf("outcome = %#v, want a cooldown until %v", entry.Outcome.Value(), db.cooldown[1])
 	}
 }
 

@@ -2,6 +2,7 @@ package restwebapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -156,6 +157,47 @@ func (w WebApp) DeleteRule(ctx context.Context, input *struct {
 	}
 	w.publishRuleEvent(input.RuleID, "deleted")
 	return nil, nil
+}
+
+// GetTriggerLog returns a page of a rule's trigger log, newest first. Entries
+// are written by rule-state; this only reads them.
+func (w WebApp) GetTriggerLog(ctx context.Context, input *struct {
+	RuleID  int    `path:"ruleID"`
+	Filters string `query:"filters" doc:"a string JSON array of objects containing field, operator, and value for filtering"`
+	query.Pagination
+}) (*struct {
+	query.TotalCount
+	Body []restmodels.TriggerLogEntry
+}, error) {
+	if err := requireRulesView(ctx); err != nil {
+		return nil, err
+	}
+	filters, err := query.ParseFilters(input.Filters)
+	if err != nil {
+		return nil, err
+	}
+	// 404 for a rule that does not exist, rather than an empty log.
+	if _, err := w.db.GetRule(input.RuleID); err != nil {
+		return nil, passOrInternal(err)
+	}
+	entries, total, err := w.db.GetTriggerLog(input.RuleID, filters, query.Pagination{Offset: input.Offset, Limit: input.Limit})
+	if err != nil {
+		return nil, passOrInternal(err)
+	}
+	return &struct {
+		query.TotalCount
+		Body []restmodels.TriggerLogEntry
+	}{TotalCount: query.TotalCount{TotalCount: total}, Body: entries}, nil
+}
+
+// passOrInternal returns err unchanged if it already is a huma status error
+// (a 404 or a 400 from a bad filter), and a logged 500 otherwise.
+func passOrInternal(err error) error {
+	var statusErr huma.StatusError
+	if errors.As(err, &statusErr) {
+		return err
+	}
+	return internalError(err)
 }
 
 // EvaluateRuleOutput is the response body for the evaluate endpoint

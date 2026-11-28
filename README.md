@@ -143,6 +143,75 @@ on input and not stable across updates.
 An action's `type` is either `device-capability` (`id` is a device ID) or
 `group-capability` (`id` is a group ID); any other value is rejected.
 
+## Trigger log
+
+Every time `rule-state` triggers a rule, it writes an entry to the rule's trigger log
+(`rule_trigger_log`, see `migrations/V013.sql`). Dry runs (`GET /rules/{id}/evaluate` and
+`POST /evaluate`) are never logged, and neither is a disabled rule, since it is not evaluated.
+
+Besides `id`, `rule-id` and `created-at`, an entry has two typed objects, each a
+discriminated union on its `type` field (a `oneOf` in the OpenAPI spec, like a condition):
+
+`trigger`, what caused it:
+
+| `type` | Meaning | Fields |
+|---|---|---|
+| `rule-upsert` | The rule was created or replaced | |
+| `device-update` | A device in one of its conditions reported an update | `device-id` |
+| `cooldown-expired` | A cooldown started by a device update ran out | `device-id` (of that update) |
+| `schedule` | Its *next occurence* was reached | |
+
+`outcome`, what came of it:
+
+| `type` | Meaning | Fields |
+|---|---|---|
+| `evaluated` | The condition tree was evaluated, and its actions triggered if it was true | `evaluated-at` (the time conditions are checked against), `result`, `reason` (when false), `states`, `actions` (each with an `error` if device-store rejected it or could not be reached) |
+| `cooldown` | A device update would have evaluated the rule, but a condition's `cooldown-seconds` postponed it. That evaluation is logged too, with a `cooldown-expired` trigger | `cooldown-until` |
+
+```json
+{
+    "id": 1041, "rule-id": 3, "created-at": "2026-11-28T18:01:41.3Z",
+    "trigger": {"type": "device-update", "device-id": 7},
+    "outcome": {"type": "cooldown", "cooldown-until": "2026-11-28T18:02:11.3Z"}
+}
+```
+
+In the database an entry is one flat row, with a column for every field of every type (NULL
+where the entry's types don't have it), so it can be filtered on; persistence converts between
+the two.
+
+`states` is stored as a JSON blob. It lists every device a condition read, with only the
+attributes conditions read and their values at evaluation time. Attributes the device did not
+have are listed in `missing-attributes`, and a device that could not be fetched has an `error`:
+
+```json
+{
+    "devices": [
+        {"id": 7, "attributes": [{"name": "active", "boolean-state": true}]},
+        {"id": 9, "error": "device-store returned 404: ..."}
+    ]
+}
+```
+
+`GET /ittt-orchestrator/v0/rules/{id}/trigger-log` returns a page of a rule's entries, newest
+first (`offset`/`limit`, total in `X-Total-Count`, view access to automation rules required).
+`filters` takes the same shape as for rules:
+
+| Field | Operators |
+|---|---|
+| `trigger-type`, `outcome-type` | `in` (comma-separated types) |
+| `device-id` | `in` (comma-separated IDs; the trigger's `device-id`) |
+| `result` | `bool-eq` (`"true"`/`"false"`) |
+| `created-at` | `date-eq`, `date-lt`, `date-gt` (RFC3339 timestamp) |
+
+Entries are deleted with their rule. `rule-state` also deletes entries older than
+`TRIGGERLOG_RETENTION_DAYS` (default 30, `0` keeps them forever), at startup and then hourly.
+A rule on a device that reports often gets an entry for every report, so that is what keeps
+the table from growing without bound.
+
+Writing an entry never stops a rule from working: if it fails, the error is logged and the
+rule carries on.
+
 ## Filtering rules
 
 `GET /ittt-orchestrator/v0/rules` takes `filters`, a JSON array of `{field, operator, value}`:

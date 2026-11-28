@@ -24,6 +24,15 @@ type PersistenceDB interface {
 	// actions -- for seeding scheduler timers cheaply. Rules without a next
 	// occurrence are left out regardless of filters.
 	GetRuleSchedules(filters []query.Filter) ([]RuleSchedule, error)
+
+	// InsertTriggerLogEntry stores entry (ID ignored). Written only by rule-state.
+	InsertTriggerLogEntry(entry restmodels.TriggerLogEntry) error
+	// GetTriggerLog returns the page of ruleID's trigger log entries matching
+	// filters, newest first, along with the total number matching filters.
+	GetTriggerLog(ruleID int, filters []query.Filter, pagination query.Pagination) ([]restmodels.TriggerLogEntry, int, error)
+	// PruneTriggerLog deletes every trigger log entry created before
+	// olderThan and returns how many it deleted.
+	PruneTriggerLog(olderThan time.Time) (int64, error)
 }
 
 // RuleSchedule is the scheduling-relevant part of a rule.
