@@ -23,6 +23,7 @@ type fakeDB struct {
 	scheduleFilters [][]query.Filter
 	getRulesCalls   int
 	triggerLog      []restmodels.TriggerLogEntry
+	nextOccurrence  map[int]*time.Time
 }
 
 func (f *fakeDB) InsertTriggerLogEntry(entry restmodels.TriggerLogEntry) error {
@@ -48,8 +49,16 @@ func (f *fakeDB) CreateRule(restmodels.Rule) (restmodels.Rule, error) { return r
 func (f *fakeDB) UpdateRule(int, restmodels.Rule) (restmodels.Rule, error) {
 	return restmodels.Rule{}, nil
 }
-func (f *fakeDB) DeleteRule(int) error                       { return nil }
-func (f *fakeDB) UpdateNextOccurrence(int, *time.Time) error { return nil }
+func (f *fakeDB) DeleteRule(int) error { return nil }
+func (f *fakeDB) UpdateNextOccurrence(ruleID int, t *time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.nextOccurrence == nil {
+		f.nextOccurrence = map[int]*time.Time{}
+	}
+	f.nextOccurrence[ruleID] = t
+	return nil
+}
 func (f *fakeDB) UpdateCooldownUntil(ruleID int, t *time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -176,5 +185,74 @@ func TestStartSchedulesFromScheduleRowsOnly(t *testing.T) {
 	}
 	if _, ok := s.timers[9]; !ok {
 		t.Error("rule 9 not scheduled")
+	}
+}
+
+// A cooldown postponement is the rule's next evaluation, so it must be stored
+// as next_occurrence: that is what Start restores after a restart.
+func TestCooldownPersistsNextOccurrence(t *testing.T) {
+	hour := int64(3600)
+	db := &fakeDB{
+		cooldown: map[int]*time.Time{},
+		rules: []restmodels.Rule{{
+			ID: 1, Enabled: true,
+			ConditionTree: &restmodels.ConditionTree{Condition: restmodels.NewConditionUnion(
+				restmodels.DeviceAttributeBooleanEqCondition{Type: "device-id-attribute-boolean-eq", ID: 7, Attribute: "active", CooldownSeconds: &hour},
+			)},
+		}},
+	}
+	s := New(db, nil)
+	defer func() {
+		for id := range s.timers {
+			s.cancel(id)
+		}
+	}()
+
+	s.HandleDeviceUpdate(eventmodels.DeviceAttributeUpdate{DeviceID: 7})
+
+	got := db.nextOccurrence[1]
+	if got == nil || !got.Equal(*db.cooldown[1]) {
+		t.Fatalf("next occurrence = %v, want the cooldown expiry %v", got, db.cooldown[1])
+	}
+	if !s.timers[1].at.Equal(*got) {
+		t.Errorf("timer at %v, stored next occurrence %v", s.timers[1].at, *got)
+	}
+}
+
+// An evaluation without a next occurrence clears the schedule, unless an
+// evaluation was scheduled for later in the meantime (e.g. by a cooldown).
+func TestUnscheduleUnlessPending(t *testing.T) {
+	db := &fakeDB{cooldown: map[int]*time.Time{}}
+	s := New(db, nil)
+	defer func() {
+		for id := range s.timers {
+			s.cancel(id)
+		}
+	}()
+
+	later := time.Now().Add(time.Hour)
+	s.scheduleAt(1, later, restmodels.ScheduleTrigger{Type: restmodels.TriggerSchedule})
+	s.unscheduleUnlessPending(1)
+	if _, ok := s.timers[1]; !ok || db.nextOccurrence[1] == nil || !db.nextOccurrence[1].Equal(later) {
+		t.Errorf("pending evaluation dropped: timer present %v, next occurrence %v", ok, db.nextOccurrence[1])
+	}
+
+	// A fired (past) timer is the one that just evaluated: clear it.
+	s.cancel(2)
+	db.nextOccurrence[2] = &later
+	s.timers[2] = scheduledEvaluation{timer: time.NewTimer(time.Hour), at: time.Now().Add(-time.Second)}
+	s.unscheduleUnlessPending(2)
+	if _, ok := s.timers[2]; ok {
+		t.Error("fired timer not removed")
+	}
+	if db.nextOccurrence[2] != nil {
+		t.Errorf("next occurrence = %v, want cleared", db.nextOccurrence[2])
+	}
+
+	// No timer at all: clear the stored value.
+	db.nextOccurrence[3] = &later
+	s.unscheduleUnlessPending(3)
+	if db.nextOccurrence[3] != nil {
+		t.Errorf("next occurrence = %v, want cleared", db.nextOccurrence[3])
 	}
 }

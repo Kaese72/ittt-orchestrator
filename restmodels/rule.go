@@ -39,7 +39,7 @@ type Rule struct {
 	Enabled        bool           `json:"enabled" doc:"A disabled rule is never evaluated, so it never fires."`
 	ConditionTree  *ConditionTree `json:"condition-tree,omitempty" doc:"Decides when the rule fires."`
 	Actions        []Action       `json:"actions,omitempty" doc:"Triggered, in order, every time the rule fires."`
-	NextOccurrence *time.Time     `json:"next-occurence,omitempty" doc:"System-managed: when the rule is next evaluated on a schedule, because a time condition starts or stops matching then. Ignored on input."`
+	NextOccurrence *time.Time     `json:"next-occurence,omitempty" doc:"System-managed: when the rule is next evaluated, because a time condition starts or stops matching then or a condition cooldown expires. Ignored on input."`
 	// CooldownUntil is system-managed. It is set when a condition-triggered cooldown is in
 	// progress and cleared once the timer fires and the rule has been re-evaluated.
 	CooldownUntil *time.Time `json:"cooldown-until,omitempty" doc:"System-managed: set while a condition cooldown postpones evaluation, to when it will be evaluated. Ignored on input."`

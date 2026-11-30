@@ -98,6 +98,11 @@ the value from the database and refresh the timer.
 When a `rule` is evaluated, either via schedule or from an event, 
 the *next occurence* should be updated as well.
 
+The stored *next occurence* is always when the `rule` will next be evaluated,
+whatever caused it: a time condition, a condition cooldown postponing an
+evaluation (see `cooldown-seconds`), or a rule update. After a restart the
+scheduler restores every pending evaluation from it.
+
 ## Backoff
 
 A `rule` can optionally be configured with a `backoff-duration-seconds` value. When set, it prevents

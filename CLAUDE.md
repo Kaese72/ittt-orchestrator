@@ -50,7 +50,7 @@ The two modes have strict, non-overlapping responsibilities. Do not blur this bo
 
 **Consequences of this split:**
 - `rule-state` is the only process that calls device-store capability endpoints
-- `next_occurrence` in DB has one meaning: the time rule-state last calculated for the next scheduled evaluation. It is written only by rule-state and read only by rule-state
+- `next_occurrence` in DB has one meaning: the time rule-state will next evaluate the rule, whatever scheduled it (a time condition, a condition cooldown, a rule upsert). It mirrors the in-process timer — every timer change (`scheduler.scheduleAt`) persists it — so `Start` can restore all pending evaluations after a restart. It is written only by rule-state and read only by rule-state
 - If a feature needs to evaluate conditions or trigger actions, it belongs in `rule-state`
 - If a feature needs to expose or mutate rule/action data, it belongs in `api`
 

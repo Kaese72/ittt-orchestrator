@@ -21,18 +21,27 @@ type Scheduler struct {
 	db     persistence.PersistenceDB
 	orch   *orchestrator.Orchestrator
 	mu     sync.Mutex
-	timers map[int]*time.Timer
+	timers map[int]scheduledEvaluation
+}
+
+// scheduledEvaluation is a rule's pending evaluation timer and the time it
+// fires at (the rule's next_occurrence).
+type scheduledEvaluation struct {
+	timer *time.Timer
+	at    time.Time
 }
 
 func New(db persistence.PersistenceDB, orch *orchestrator.Orchestrator) *Scheduler {
 	return &Scheduler{
 		db:     db,
 		orch:   orch,
-		timers: make(map[int]*time.Timer),
+		timers: make(map[int]scheduledEvaluation),
 	}
 }
 
-// Start seeds the initial schedule from next_occurrence stored in the database.
+// Start seeds the initial schedule from next_occurrence stored in the database,
+// which is when each rule is next evaluated (see scheduleAt), including
+// evaluations postponed by a cooldown.
 // Call this once after the scheduler is wired up. It reads only the ID and
 // next occurrence of the enabled rules that have one (StartupFilters), not
 // whole rules: a timer needs nothing else, and the rule itself is loaded
@@ -71,6 +80,7 @@ func (s *Scheduler) HandleRuleEvent(event eventmodels.RuleEvent) {
 		}
 		if !rule.Enabled {
 			s.cancel(event.RuleID)
+			s.persistNextOccurrence(event.RuleID, nil)
 			return
 		}
 		s.scheduleAt(event.RuleID, time.Now(), restmodels.RuleUpsertTrigger{Type: restmodels.TriggerRuleUpsert})
@@ -134,13 +144,16 @@ func (s *Scheduler) HandleDeviceUpdate(update eventmodels.DeviceAttributeUpdate)
 	}
 }
 
-// scheduleAt sets (or resets) the timer for ruleID to fire at the given time.
+// scheduleAt sets (or resets) the timer for ruleID to fire at the given time,
+// and stores that time as the rule's next_occurrence, so that next_occurrence
+// is always when the rule is next evaluated, whatever scheduled it (a time
+// condition, a cooldown or a rule upsert) and Start can restore it.
 // trigger is what the evaluation it fires is recorded as in the trigger log.
 func (s *Scheduler) scheduleAt(ruleID int, at time.Time, trigger restmodels.Trigger) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t, ok := s.timers[ruleID]; ok {
-		t.Stop()
+	if existing, ok := s.timers[ruleID]; ok {
+		existing.timer.Stop()
 	}
 	delay := time.Until(at)
 	if delay < 0 {
@@ -150,21 +163,51 @@ func (s *Scheduler) scheduleAt(ruleID int, at time.Time, trigger restmodels.Trig
 		fmt.Sprintf("scheduling rule %d in %s (at %s)", ruleID, delay.Round(time.Second), at.UTC().Format(time.RFC3339)),
 		map[string]interface{}{},
 	)
-	s.timers[ruleID] = time.AfterFunc(delay, func() { s.evaluate(ruleID, at, trigger) })
+	// Persisted under the lock so the stored time always matches the timer
+	// even when two schedulings of the same rule race.
+	s.persistNextOccurrence(ruleID, &at)
+	s.timers[ruleID] = scheduledEvaluation{
+		timer: time.AfterFunc(delay, func() { s.evaluate(ruleID, at, trigger) }),
+		at:    at,
+	}
 }
 
-// cancel stops and removes the timer for ruleID.
+// cancel stops and removes the timer for ruleID. It does not touch
+// next_occurrence: a deleted rule has no row left to update.
 func (s *Scheduler) cancel(ruleID int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t, ok := s.timers[ruleID]; ok {
-		t.Stop()
+	if existing, ok := s.timers[ruleID]; ok {
+		existing.timer.Stop()
 		delete(s.timers, ruleID)
 	}
 }
 
+// unscheduleUnlessPending clears ruleID's schedule (timer and
+// next_occurrence) after an evaluation found no next occurrence, unless an
+// evaluation is still pending in the future: one scheduled meanwhile, such as
+// by a cooldown, which a finished evaluation must not drop.
+func (s *Scheduler) unscheduleUnlessPending(ruleID int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.timers[ruleID]; ok {
+		if existing.at.After(time.Now()) {
+			return
+		}
+		delete(s.timers, ruleID)
+	}
+	s.persistNextOccurrence(ruleID, nil)
+}
+
+func (s *Scheduler) persistNextOccurrence(ruleID int, at *time.Time) {
+	if err := s.db.UpdateNextOccurrence(ruleID, at); err != nil {
+		log.Error(fmt.Sprintf("scheduler: failed to persist next occurrence for rule %d: %s", ruleID, err.Error()), map[string]interface{}{})
+	}
+}
+
 // evaluate assesses a rule at the given time, triggers actions if conditions are
-// met, persists the new next_occurrence, and reschedules the timer if needed.
+// met, and schedules the next evaluation (persisting it as next_occurrence),
+// or clears the schedule if there is none.
 func (s *Scheduler) evaluate(ruleID int, evalTime time.Time, trigger restmodels.Trigger) {
 	result, err := s.orch.EvaluateAndTrigger(ruleID, evalTime, trigger)
 	if err != nil {
@@ -172,11 +215,10 @@ func (s *Scheduler) evaluate(ruleID int, evalTime time.Time, trigger restmodels.
 		return
 	}
 	log.Info(fmt.Sprintf("scheduler: rule %d evaluated: result=%v", ruleID, result.Result), map[string]interface{}{})
-	if err := s.db.UpdateNextOccurrence(ruleID, result.NextOccurrence); err != nil {
-		log.Error(fmt.Sprintf("scheduler: failed to persist next occurrence for rule %d: %s", ruleID, err.Error()), map[string]interface{}{})
-	}
 	if result.NextOccurrence != nil {
 		s.scheduleAt(ruleID, *result.NextOccurrence, restmodels.ScheduleTrigger{Type: restmodels.TriggerSchedule})
+	} else {
+		s.unscheduleUnlessPending(ruleID)
 	}
 }
 
