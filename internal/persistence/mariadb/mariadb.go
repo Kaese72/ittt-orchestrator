@@ -1,6 +1,7 @@
 package mariadb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -93,6 +94,11 @@ func NewMariadbPersistence(conf config.DatabaseConfig) (*mariadbPersistence, err
 		return nil, err
 	}
 	return &mariadbPersistence{db: db}, nil
+}
+
+// Ping checks that MariaDB is reachable, for the readiness probe.
+func (p *mariadbPersistence) Ping(ctx context.Context) error {
+	return p.db.PingContext(ctx)
 }
 
 // conditionRow holds a single row from the conditions table.

@@ -8,6 +8,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Kaese72/authentication/usertoken"
+	"github.com/Kaese72/huemie-lib/health"
 	log "github.com/Kaese72/huemie-lib/logging"
 	"github.com/Kaese72/huemie-lib/telemetry"
 	"github.com/Kaese72/ittt-orchestrator/internal/config"
@@ -57,6 +58,11 @@ func runAPI() {
 		log.Error(err.Error(), map[string]interface{}{})
 		os.Exit(1)
 	}
+
+	// Probes on their own port: /livez never looks at MariaDB (a restart
+	// would not bring it back), /readyz does, so the pod leaves its Service
+	// while MariaDB is unreachable and returns once it is.
+	health.Serve(health.DefaultAddr, map[string]health.Check{"mariadb": db.Ping})
 
 	dsClient := devicestore.NewClient(config.Loaded.DeviceStore.URL)
 	evaluator := orchestrator.NewConditionEvaluator(db, dsClient)
@@ -109,6 +115,11 @@ func runRuleState() {
 		log.Error(err.Error(), map[string]interface{}{})
 		os.Exit(1)
 	}
+
+	// Probes on their own port: /livez never looks at MariaDB (a restart
+	// would not bring it back), /readyz does, so the pod leaves its Service
+	// while MariaDB is unreachable and returns once it is.
+	health.Serve(health.DefaultAddr, map[string]health.Check{"mariadb": db.Ping})
 
 	dsClient := devicestore.NewClient(config.Loaded.DeviceStore.URL)
 	orch := orchestrator.New(db, dsClient)

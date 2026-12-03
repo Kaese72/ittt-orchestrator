@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/Kaese72/authentication v0.0.9
-	github.com/Kaese72/huemie-lib v0.0.12
+	github.com/Kaese72/huemie-lib v0.0.13
 	github.com/danielgtaylor/huma/v2 v2.34.1
 	github.com/go-sql-driver/mysql v1.9.3
 	github.com/gorilla/mux v1.8.1
